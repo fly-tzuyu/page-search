@@ -234,6 +234,3 @@ This is a PoC and retrieval quality is not guaranteed by a successful API respon
 - **Vector dimension error:** ensure both indexed and query embeddings are 3072-dimensional and the database column is `VECTOR(3072)`.
 - **No search results:** confirm reference pages have been indexed into the database and that the search request is using the same embedding model/configuration.
 
-## License
-
-Add the project's intended license here before public distribution.
