@@ -40,7 +40,13 @@ def get_connection() -> psycopg.Connection[Any]:
 def check_database_connection() -> None:
     with get_connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT 1 FROM book_page_embeddings LIMIT 0")
+            cursor.execute(
+                """SELECT b.byme_code, b.book_name, p.page_number, p.image_path,
+                          p.embedding <=> p.embedding
+                   FROM books b
+                   JOIN book_page_embeddings p ON p.byme_code = b.byme_code
+                   LIMIT 0"""
+            )
 
 
 def vector_literal(embedding: list[float]) -> str:

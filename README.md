@@ -8,11 +8,11 @@ probability.
 ## Requirements
 
 - Python 3.11 or newer
-- PostgreSQL with the existing `book_page_embeddings` table and pgvector
+- PostgreSQL database `page_search_v2` with `books`, `book_page_embeddings`, and pgvector
 - Gemini API key with access to `gemini-embedding-2`
 - A running SSH tunnel to PostgreSQL when the database is on a remote VM
 
-The API uses the existing table and does not create or alter database objects.
+The API expects `books(byme_code, book_name)` and `book_page_embeddings(byme_code, page_number, image_path, embedding VECTOR(3072))`, related by foreign key `byme_code`.
 The embedding model and 3072-dimensional output are shared by indexing and
 search through `app/embedding.py`.
 
@@ -40,14 +40,33 @@ running while using the API. Do not commit `.env`.
 Swagger UI is at `http://127.0.0.1:8000/docs`. `GET /health` checks connectivity
 to `book_page_embeddings` and returns HTTP 503 when the database is unavailable.
 
+## Frontend
+
+The React, TypeScript, Vite, and Tailwind frontend lives in `frontend/`.
+Set `VITE_API_URL` in `frontend/.env.local` to the FastAPI origin (default
+`http://127.0.0.1:8000`), then start the frontend:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Build/type-check with `npm run build`; run frontend unit tests with `npm test`.
+FastAPI allows the Vite origin from `FRONTEND_ORIGIN` (default
+`http://localhost:5173`). The dashboard reads `/api/v1/pages/stats`, bulk import
+uses `/api/v1/pages/bulk-index`, and visual search uses the existing
+`/api/v1/pages/search` endpoint. Page previews are served by
+`/api/v1/pages/image` from the configured storage directory.
+
 ## Endpoints
 
-- `POST /api/v1/pages/index` (multipart): `book_id`, `page_number`, and `file`
-  as a JPEG. The file is stored below `storage/<book_id>/`; reindexing upserts
-  the database row on `(book_id, page_number)`.
+- `POST /api/v1/pages/index` (multipart): `byme_code`, `book_name`, `page_number`, and `file`
+  as a JPEG. The file is stored below `storage/<byme_code>/`; reindexing upserts
+  the database row on `(byme_code, page_number)`.
 - `POST /api/v1/pages/search` (multipart): JPEG `file` and optional `top_k`
   (1-100, default 5). Candidates are ordered by ascending pgvector cosine
-  distance and include `book_id`, `page_number`, `image_path`, `distance`, and
+  distance and include `byme_code`, `book_name`, `page_number`, `image_path`, `distance`, and
   `similarity_score`.
 
 Uploads must be valid JPEGs and are limited to 10 MB by default. Override the
@@ -61,12 +80,10 @@ Place each book in its own folder under `books/`, with page images named
 are indexed; covers and other files are ignored. Pages are processed in numeric
 order within folders.
 
-Set `BOOK_ID_MAP` in `.env` to a JSON object containing the **existing** database
-IDs for each folder. Use the actual IDs from your database; the script never
-guesses or creates IDs. Replace the empty `BOOK_ID_MAP={}` in `.env` with the
-folder names and their real integer IDs, for example in the form
-`'{"<folder_name>": <existing_integer_book_id>}'`. The angle-bracketed values
-are placeholders and must be replaced with actual values.
+Set `BOOK_CONFIG` in `.env` to a JSON object mapping each folder name to its
+actual `byme_code` and `book_name`, for example:
+`'{"<folder_name>": {"byme_code": "<actual_code>", "book_name": "<actual_name>"}}'`.
+Replace the placeholders with the real metadata before indexing.
 
 Run the batch from the project root while the PostgreSQL tunnel is available:
 
@@ -74,7 +91,7 @@ Run the batch from the project root while the PostgreSQL tunnel is available:
 .\.venv\Scripts\python.exe -m scripts.bulk_index
 ```
 
-The script stores images under `storage/<book_id>/`, then UPSERTs each embedding
+The script stores images under `storage/<byme_code>/`, then UPSERTs each embedding
 and image path into `book_page_embeddings`. It reports per-page progress and a
 final indexed/skipped/failed/total summary, continuing after an individual page
 fails. It compares each source file's SHA-256 with the stored image referenced

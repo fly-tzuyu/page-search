@@ -28,15 +28,16 @@ def test_health_returns_database_status(monkeypatch) -> None:
 def test_index_validates_jpeg_and_returns_indexed_page(monkeypatch) -> None:
     indexed = {}
 
-    def fake_index(book_id, page_number, image_bytes):
+    def fake_index(byme_code, book_name, page_number, image_bytes):
         indexed.update(
-            book_id=book_id,
+            byme_code=byme_code,
+            book_name=book_name,
             page_number=page_number,
             image_bytes=image_bytes,
         )
         return {
             "id": 12,
-            "book_id": book_id,
+            "byme_code": byme_code,
             "page_number": page_number,
             "image_path": "storage/42/3-test.jpg",
         }
@@ -44,13 +45,13 @@ def test_index_validates_jpeg_and_returns_indexed_page(monkeypatch) -> None:
     monkeypatch.setattr(pages_service, "index_page", fake_index)
     response = client.post(
         "/api/v1/pages/index",
-        data={"book_id": "42", "page_number": "3"},
+        data={"byme_code": "B42", "book_name": "Book 42", "page_number": "3"},
         files={"file": ("page.jpg", jpeg_bytes(), "image/jpeg")},
     )
 
     assert response.status_code == 200
     assert response.json()["id"] == 12
-    assert indexed["book_id"] == 42
+    assert indexed["byme_code"] == "B42"
     assert indexed["page_number"] == 3
     assert indexed["image_bytes"].startswith(b"\xff\xd8")
 
@@ -64,7 +65,7 @@ def test_index_rejects_non_jpeg_content(monkeypatch) -> None:
 
     response = client.post(
         "/api/v1/pages/index",
-        data={"book_id": "42", "page_number": "3"},
+        data={"byme_code": "B42", "book_name": "Book 42", "page_number": "3"},
         files={"file": ("page.jpg", b"not an image", "image/jpeg")},
     )
 
@@ -78,7 +79,8 @@ def test_search_returns_candidates_with_non_probability_similarity(monkeypatch) 
         captured.update(image_bytes=image_bytes, top_k=top_k)
         return [
             {
-                "book_id": 42,
+                "byme_code": "B42",
+                "book_name": "Book 42",
                 "page_number": 3,
                 "image_path": "storage/42/3-test.jpg",
                 "distance": 0.125,
@@ -95,7 +97,8 @@ def test_search_returns_candidates_with_non_probability_similarity(monkeypatch) 
 
     assert response.status_code == 200
     candidate = response.json()["candidates"][0]
-    assert candidate["book_id"] == 42
+    assert candidate["byme_code"] == "B42"
+    assert candidate["book_name"] == "Book 42"
     assert candidate["distance"] == 0.125
     assert candidate["similarity_score"] == 0.875
     assert captured["top_k"] == 8
@@ -110,3 +113,41 @@ def test_search_rejects_out_of_range_top_k() -> None:
     )
 
     assert response.status_code == 422
+
+
+def test_dashboard_stats_returns_live_counts(monkeypatch) -> None:
+    monkeypatch.setattr(
+        pages_service,
+        "get_dashboard_stats",
+        lambda: {"total_books": 3, "total_pages": 31},
+    )
+    response = client.get("/api/v1/pages/stats")
+    assert response.status_code == 200
+    assert response.json() == {
+        "total_books": 3,
+        "total_pages": 31,
+        "api_status": "online",
+    }
+
+
+def test_bulk_index_returns_per_file_status(monkeypatch) -> None:
+    indexed = []
+
+    def fake_index(byme_code, book_name, page_number, image_bytes):
+        indexed.append((byme_code, book_name, page_number, image_bytes))
+        return {"id": page_number, "byme_code": byme_code, "page_number": page_number, "image_path": "storage/page.jpg"}
+
+    monkeypatch.setattr(pages_service, "index_page", fake_index)
+    response = client.post(
+        "/api/v1/pages/bulk-index",
+        data={"byme_code": "B42", "book_name": "Book 42"},
+        files=[
+            ("files", ("PAGE-01.jpg", jpeg_bytes(), "image/jpeg")),
+            ("files", ("PAGE-02.jpg", jpeg_bytes(), "image/jpeg")),
+            ("files", ("COVER.jpg", jpeg_bytes(), "image/jpeg")),
+        ],
+    )
+    assert response.status_code == 200
+    assert response.json()["succeeded"] == 2
+    assert response.json()["failed"] == 1
+    assert [item[2] for item in indexed] == [1, 2]

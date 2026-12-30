@@ -1,7 +1,9 @@
 import logging
+import os
 
 import psycopg
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import DatabaseConfigurationError, check_database_connection
 from app.routes.pages import router as pages_router
@@ -14,6 +16,13 @@ app = FastAPI(
     version="1.0.0",
 )
 app.include_router(pages_router)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"]
+)
 
 
 @app.get("/health", tags=["health"])

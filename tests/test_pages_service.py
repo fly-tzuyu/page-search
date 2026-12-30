@@ -45,7 +45,7 @@ def embedding():
     return [0.25] * database.EMBEDDING_DIMENSION
 
 
-def test_index_page_saves_image_and_upserts_by_book_and_page(monkeypatch, tmp_path):
+def test_index_page_saves_image_and_upserts_by_code_and_page(monkeypatch, tmp_path):
     cursor = FakeCursor()
     monkeypatch.setattr(pages, "_storage_root", lambda: tmp_path)
     monkeypatch.setattr(pages, "generate_image_embedding", lambda _path: embedding())
@@ -53,15 +53,15 @@ def test_index_page_saves_image_and_upserts_by_book_and_page(monkeypatch, tmp_pa
         pages, "get_connection", lambda: FakeConnection(cursor)
     )
 
-    result = pages.index_page(17, 8, b"jpeg bytes")
+    result = pages.index_page("BYME-17", "Book 17", 8, b"jpeg bytes")
 
     assert result["id"] == 91
-    assert result["book_id"] == 17
+    assert result["byme_code"] == "BYME-17"
     assert result["page_number"] == 8
-    saved_image = tmp_path / "17" / Path(result["image_path"]).name
+    saved_image = tmp_path / "BYME-17" / Path(result["image_path"]).name
     assert saved_image.read_bytes() == b"jpeg bytes"
-    assert "ON CONFLICT (book_id, page_number)" in cursor.statement
-    assert cursor.parameters[:2] == (17, 8)
+    assert "ON CONFLICT (byme_code, page_number)" in cursor.statement
+    assert cursor.parameters[:2] == ("BYME-17", 8)
     assert cursor.parameters[2] == result["image_path"]
     assert cursor.parameters[3].startswith("[0.25,")
 
@@ -69,8 +69,8 @@ def test_index_page_saves_image_and_upserts_by_book_and_page(monkeypatch, tmp_pa
 def test_search_uses_cosine_distance_and_returns_sorted_candidates(monkeypatch):
     cursor = FakeCursor(
         rows=[
-            (17, 8, "storage/17/8.jpg", 0.1),
-            (19, 2, "storage/19/2.jpg", 0.4),
+            ("BYME-17", "Book 17", 8, "storage/BYME-17/8.jpg", 0.1),
+            ("BYME-19", "Book 19", 2, "storage/BYME-19/2.jpg", 0.4),
         ]
     )
     monkeypatch.setattr(pages, "generate_image_embedding", lambda _path: embedding())
@@ -83,4 +83,5 @@ def test_search_uses_cosine_distance_and_returns_sorted_candidates(monkeypatch):
     assert "<=>" in cursor.statement
     assert cursor.parameters[2] == 2
     assert [candidate["distance"] for candidate in results] == [0.1, 0.4]
+    assert results[0]["book_name"] == "Book 17"
     assert results[0]["similarity_score"] == 0.9

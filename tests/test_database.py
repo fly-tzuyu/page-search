@@ -9,7 +9,7 @@ def test_get_connection_uses_environment_configuration(monkeypatch: pytest.Monke
     settings = {
         "DB_HOST": "127.0.0.1",
         "DB_PORT": "5433",
-        "DB_NAME": "page_search",
+        "DB_NAME": "page_search_v2",
         "DB_USER": "page_search_app",
         "DB_PASSWORD": "test-password",
     }
@@ -24,7 +24,7 @@ def test_get_connection_uses_environment_configuration(monkeypatch: pytest.Monke
     connect.assert_called_once_with(
         host="127.0.0.1",
         port=5433,
-        dbname="page_search",
+        dbname="page_search_v2",
         user="page_search_app",
         password="test-password",
         connect_timeout=10,

@@ -17,9 +17,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PAGE_FILENAME = re.compile(r"^PAGE-(\d+)\.jpg$", re.IGNORECASE)
 UPSERT_SQL = """
     INSERT INTO book_page_embeddings
-        (book_id, page_number, image_path, embedding)
+        (byme_code, page_number, image_path, embedding)
     VALUES (%s, %s, %s, %s::vector)
-    ON CONFLICT (book_id, page_number)
+    ON CONFLICT (byme_code, page_number)
     DO UPDATE SET
         image_path = EXCLUDED.image_path,
         embedding = EXCLUDED.embedding,
@@ -37,6 +37,12 @@ class PageFile:
     source_path: Path
 
 
+@dataclass(frozen=True)
+class BookConfig:
+    byme_code: str
+    book_name: str
+
+
 @dataclass
 class BatchSummary:
     total_pages: int = 0
@@ -49,26 +55,33 @@ class BatchSummary:
         return self.indexed + self.skipped
 
 
-def load_book_id_map(raw_mapping: str | None = None) -> dict[str, int]:
-    configured = raw_mapping if raw_mapping is not None else os.getenv("BOOK_ID_MAP")
+def load_book_config(raw_mapping: str | None = None) -> dict[str, BookConfig]:
+    configured = raw_mapping if raw_mapping is not None else os.getenv("BOOK_CONFIG")
     if not configured:
         raise ValueError(
-            "BOOK_ID_MAP is required; set it to a JSON object mapping folder "
-            "names to existing book_id values."
+            "BOOK_CONFIG is required; set it to a JSON object mapping folder "
+            "names to byme_code and book_name metadata."
         )
     try:
         mapping = json.loads(configured)
     except json.JSONDecodeError as exc:
-        raise ValueError("BOOK_ID_MAP must contain valid JSON") from exc
+        raise ValueError("BOOK_CONFIG must contain valid JSON") from exc
 
     if not isinstance(mapping, dict):
-        raise ValueError("BOOK_ID_MAP must be a JSON object")
-    for folder_name, book_id in mapping.items():
+        raise ValueError("BOOK_CONFIG must be a JSON object")
+    result: dict[str, BookConfig] = {}
+    for folder_name, metadata in mapping.items():
         if not isinstance(folder_name, str) or not folder_name:
-            raise ValueError("BOOK_ID_MAP keys must be non-empty folder names")
-        if type(book_id) is not int or book_id <= 0:
-            raise ValueError("BOOK_ID_MAP values must be positive integer book IDs")
-    return mapping
+            raise ValueError("BOOK_CONFIG keys must be non-empty folder names")
+        if not isinstance(metadata, dict):
+            raise ValueError("BOOK_CONFIG entries must contain byme_code and book_name")
+        code, name = metadata.get("byme_code"), metadata.get("book_name")
+        if not isinstance(code, str) or not code.strip() or not isinstance(name, str) or not name.strip():
+            raise ValueError("BOOK_CONFIG entries require non-empty byme_code and book_name")
+        result[folder_name] = BookConfig(code.strip(), name.strip())
+    if len({book.byme_code for book in result.values()}) != len(result):
+        raise ValueError("BOOK_CONFIG byme_code values must be unique")
+    return result
 
 
 def discover_pages(books_root: Path) -> list[PageFile]:
@@ -102,24 +115,14 @@ def discover_pages(books_root: Path) -> list[PageFile]:
     return pages
 
 
-def _validate_book_ids(pages: list[PageFile], book_id_map: dict[str, int]) -> None:
+def _validate_book_config(pages: list[PageFile], book_config: dict[str, BookConfig]) -> None:
     folder_names = sorted({page.folder_name for page in pages})
-    missing = [name for name in folder_names if name not in book_id_map]
+    missing = [name for name in folder_names if name not in book_config]
     if missing:
         raise ValueError(
-            "BOOK_ID_MAP has no book_id for folder(s): " + ", ".join(missing)
+            "BOOK_CONFIG has no metadata for folder(s): " + ", ".join(missing)
         )
 
-    id_to_folder: dict[int, str] = {}
-    for folder_name in folder_names:
-        book_id = book_id_map[folder_name]
-        previous_folder = id_to_folder.get(book_id)
-        if previous_folder is not None:
-            raise ValueError(
-                f"Folders {previous_folder!r} and {folder_name!r} both map "
-                f"to book_id {book_id}; assign distinct IDs to avoid collisions."
-            )
-        id_to_folder[book_id] = folder_name
 
 
 def _sha256(data: bytes) -> str:
@@ -134,16 +137,16 @@ def _path_is_within(path: Path, root: Path) -> bool:
     return True
 
 
-def _existing_image_path(book_id: int, page_number: int) -> str | None:
+def _existing_image_path(byme_code: str, page_number: int) -> str | None:
     with get_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
                 SELECT image_path
                 FROM book_page_embeddings
-                WHERE book_id = %s AND page_number = %s
+                WHERE byme_code = %s AND page_number = %s
                 """,
-                (book_id, page_number),
+                (byme_code, page_number),
             )
             row = cursor.fetchone()
     return str(row[0]) if row else None
@@ -186,18 +189,18 @@ def _write_storage_image(
 
 def _index_page(
     page: PageFile,
-    book_id: int,
+    book: BookConfig,
     storage_root: Path,
 ) -> str:
     image_bytes = page.source_path.read_bytes()
     source_digest = _sha256(image_bytes)
-    current_path = _existing_image_path(book_id, page.page_number)
+    current_path = _existing_image_path(book.byme_code, page.page_number)
     if _stored_image_matches(current_path, storage_root, source_digest):
         return "skipped"
 
     stored_path = (
         storage_root
-        / str(book_id)
+        / book.byme_code
         / f"{page.source_path.stem}-{source_digest}.jpg"
     )
     created_image = _write_storage_image(stored_path, image_bytes, source_digest)
@@ -207,11 +210,14 @@ def _index_page(
         with get_connection() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    UPSERT_SQL,
-                    (book_id, page.page_number, str(stored_path), vector),
+                    """INSERT INTO books (byme_code, book_name) VALUES (%s, %s)
+                    ON CONFLICT (byme_code) DO UPDATE SET book_name = EXCLUDED.book_name""",
+                    (book.byme_code, book.book_name),
                 )
-                if cursor.fetchone() is None:
-                    raise RuntimeError("Database did not return the indexed page id")
+                cursor.execute(
+                    UPSERT_SQL,
+                    (book.byme_code, page.page_number, str(stored_path), vector),
+                )
     except Exception:
         if created_image:
             stored_path.unlink(missing_ok=True)
@@ -222,18 +228,18 @@ def _index_page(
 def run_bulk_index(
     books_root: Path,
     storage_root: Path,
-    book_id_map: dict[str, int],
+    book_config: dict[str, BookConfig],
     output: Callable[[str], None] = print,
 ) -> BatchSummary:
     pages = discover_pages(books_root)
-    _validate_book_ids(pages, book_id_map)
+    _validate_book_config(pages, book_config)
     summary = BatchSummary(total_pages=len(pages))
 
     for position, page in enumerate(pages, start=1):
         try:
             status = _index_page(
                 page,
-                book_id_map[page.folder_name],
+                book_config[page.folder_name],
                 storage_root,
             )
             setattr(summary, status, getattr(summary, status) + 1)
@@ -270,10 +276,10 @@ def _configured_path(variable: str, default: Path) -> Path:
 
 def main() -> int:
     try:
-        book_id_map = load_book_id_map()
+        book_config = load_book_config()
         books_root = _configured_path("BOOKS_DIR", PROJECT_ROOT / "books")
         storage_root = _configured_path("STORAGE_DIR", PROJECT_ROOT / "storage")
-        summary = run_bulk_index(books_root, storage_root, book_id_map)
+        summary = run_bulk_index(books_root, storage_root, book_config)
     except (FileNotFoundError, ValueError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2

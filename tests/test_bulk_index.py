@@ -6,6 +6,8 @@ import pytest
 from app.database import EMBEDDING_DIMENSION
 from scripts import bulk_index
 
+BOOK = bulk_index.BookConfig("B-NAURA", "Naura")
+
 
 class FakeDatabase:
     def __init__(self):
@@ -25,6 +27,8 @@ class FakeCursor:
         return False
 
     def execute(self, query, parameters):
+        if query.lstrip().startswith("INSERT INTO books"):
+            return
         if query.lstrip().startswith("SELECT image_path"):
             self.result = self.state.rows.get((parameters[0], parameters[1]))
         elif query.lstrip().startswith("INSERT INTO book_page_embeddings"):
@@ -116,7 +120,7 @@ def test_batch_indexes_then_skips_unchanged_source(monkeypatch, tmp_path):
     progress = []
 
     first = bulk_index.run_bulk_index(
-        books_root, storage_root, {"naura": 104}, progress.append
+        books_root, storage_root, {"naura": BOOK}, progress.append
     )
 
     assert (first.total_pages, first.indexed, first.skipped, first.failed) == (
@@ -129,7 +133,7 @@ def test_batch_indexes_then_skips_unchanged_source(monkeypatch, tmp_path):
         "PAGE",
         "PAGE",
     ]
-    assert [key for key in state.upserts] == [(104, 2), (104, 10)]
+    assert [key for key in state.upserts] == [("B-NAURA", 2), ("B-NAURA", 10)]
     assert all(Path(path).is_file() for path in embedded_paths)
     assert "PAGE-02.jpg: indexed" in progress[0]
     assert progress[-1].startswith("Summary:")
@@ -141,7 +145,7 @@ def test_batch_indexes_then_skips_unchanged_source(monkeypatch, tmp_path):
         bulk_index, "generate_image_embedding", unexpected_embedding
     )
     second = bulk_index.run_bulk_index(
-        books_root, storage_root, {"naura": 104}
+        books_root, storage_root, {"naura": BOOK}
     )
 
     assert (second.total_pages, second.indexed, second.skipped, second.failed) == (
@@ -180,7 +184,7 @@ def test_batch_continues_after_page_embedding_failure(monkeypatch, tmp_path):
     progress = []
 
     summary = bulk_index.run_bulk_index(
-        books_root, storage_root, {"sofi": 208}, progress.append
+        books_root, storage_root, {"sofi": bulk_index.BookConfig("B-SOFI", "Sofi")}, progress.append
     )
 
     assert (summary.total_pages, summary.indexed, summary.skipped, summary.failed) == (
@@ -190,33 +194,35 @@ def test_batch_continues_after_page_embedding_failure(monkeypatch, tmp_path):
         1,
     )
     assert len(attempted) == 3
-    assert state.upserts == [(208, 1), (208, 3)]
+    assert state.upserts == [("B-SOFI", 1), ("B-SOFI", 3)]
     assert "PAGE-02.jpg: FAILED" in progress[1]
     assert "PAGE-03.jpg: indexed" in progress[2]
 
 
-def test_mapping_requires_explicit_positive_unique_book_ids(tmp_path):
+def test_mapping_requires_metadata_and_unique_codes(tmp_path):
     books_root = tmp_path / "books"
     books_root.mkdir()
     _make_book(books_root, "naura", {"PAGE-01.jpg": b"one"})
     _make_book(books_root, "sofi", {"PAGE-01.jpg": b"two"})
 
-    with pytest.raises(ValueError, match="no book_id"):
+    with pytest.raises(ValueError, match="no metadata"):
         bulk_index.run_bulk_index(books_root, tmp_path / "storage", {})
-    with pytest.raises(ValueError, match="both map to book_id"):
+    with pytest.raises(ValueError, match="unique"):
         bulk_index.run_bulk_index(
-            books_root, tmp_path / "storage", {"naura": 4, "sofi": 4}
+            books_root, tmp_path / "storage", {"naura": BOOK, "sofi": BOOK}
         )
 
 
-def test_load_book_id_map_requires_integer_values():
-    assert bulk_index.load_book_id_map('{"naura": 42}') == {"naura": 42}
+def test_load_book_config_requires_metadata():
+    assert bulk_index.load_book_config('{"naura":{"byme_code":"B42","book_name":"Naura"}}') == {
+        "naura": bulk_index.BookConfig("B42", "Naura")
+    }
 
-    with pytest.raises(ValueError, match="positive integer"):
-        bulk_index.load_book_id_map('{"naura": "42"}')
+    with pytest.raises(ValueError, match="require non-empty"):
+        bulk_index.load_book_config('{"naura":{"byme_code":"","book_name":"Naura"}}')
 
     with pytest.raises(ValueError, match="valid JSON"):
-        bulk_index.load_book_id_map("{not-json}")
+        bulk_index.load_book_config("{not-json}")
 
 
 def test_changed_page_creates_new_stored_version_and_upserts(monkeypatch, tmp_path):
@@ -233,17 +239,17 @@ def test_changed_page_creates_new_stored_version_and_upserts(monkeypatch, tmp_pa
     )
 
     first = bulk_index.run_bulk_index(
-        books_root, storage_root, {"syakira": 312}
+        books_root, storage_root, {"syakira": bulk_index.BookConfig("B-SYAKIRA", "Syakira")}
     )
-    original_path = Path(state.rows[(312, 1)][0])
+    original_path = Path(state.rows[("B-SYAKIRA", 1)][0])
     assert first.indexed == 1
 
     source = books_root / "syakira" / "PAGE-01.jpg"
     source.write_bytes(b"updated")
     second = bulk_index.run_bulk_index(
-        books_root, storage_root, {"syakira": 312}
+        books_root, storage_root, {"syakira": bulk_index.BookConfig("B-SYAKIRA", "Syakira")}
     )
-    updated_path = Path(state.rows[(312, 1)][0])
+    updated_path = Path(state.rows[("B-SYAKIRA", 1)][0])
 
     assert second.indexed == 1
     assert updated_path != original_path
